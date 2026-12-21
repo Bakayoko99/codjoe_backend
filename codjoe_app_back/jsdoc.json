@@ -1,6 +1,6 @@
 {
     "source": {
-        "include": ["controllers", "models", "middlewares", "routes", "docs"],
+        "include": ["controllers", "models", "middlewares", "routes", "services", "docs"],
         "includePattern": ".+\\.js$",
         "excludePattern": "(node_modules|tests)"
     },

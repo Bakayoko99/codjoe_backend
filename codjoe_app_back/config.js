@@ -11,7 +11,9 @@ const config = {
     key: process.env.JWT_SECRET,
     stripe_pc_key: process.env.STRIPE_PUBLIC_KEY,
     stripe_st_key: process.env.STRIPE_SECRET_KEY,
-    stripe_pay_method: process.env.STRIPE_PAYMENT_METHOD
+    stripe_pay_method: process.env.STRIPE_PAYMENT_METHOD,
+    // Secret de signature du webhook Stripe (Dashboard Stripe > Webhooks, ou `stripe listen` en local)
+    stripe_webhook_secret: process.env.STRIPE_WEBHOOK_SECRET
 };
 
 
