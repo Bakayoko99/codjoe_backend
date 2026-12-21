@@ -1,53 +1,86 @@
+const { validationResult } = require('express-validator');
 const orderModel = require('../models/orderModel');
 const userModel = require('../models/userModel');
-const productModel = require('../models/productModel');
+const stripe = require('../services/stripeClient');
+const { buildCheckoutFromCart, CheckoutError } = require('../services/checkoutService');
 
+/** Statuts Stripe d'un paiement pas encore confirmé (son montant peut encore être modifié). */
+const OPEN_PAYMENT_STATUSES = ['requires_payment_method', 'requires_confirmation', 'requires_action'];
+
+/**
+ * Enregistre la commande juste avant que le client confirme son paiement.
+ * Les articles et les montants sont recalculés à partir du panier en base : ceux envoyés par
+ * le client sont ignorés. La commande reste « en attente de paiement » jusqu'à ce que le
+ * webhook Stripe confirme l'encaissement (voir paymentController).
+ * @param {Object} req - Paramètre :userID ; corps : paymentIntentId, shippingAddress
+ * @param {Object} res - 201 (créée) ou 200 (nouvel essai) {order, amountUpdated} | 400 | 403 | 404 | 409 | 500
+ */
 const createOrder = async (req, res) => {
     try {
+        const errors = validationResult(req);
+        if (!errors.isEmpty()) {
+            return res.status(400).json({ errors: errors.array() });
+        }
+
         const userID = req.params.userID;
-        const { items, subtotal, shippingFee, total, paymentIntentId, shippingAddress } = req.body;
+        const { paymentIntentId } = req.body;
+        const { firstName, lastName, address, city, country, postalCode } = req.body.shippingAddress;
 
-        if (!items || items.length === 0) {
-            return res.status(400).json({ message: 'No items in the order' });
+        // Le paiement doit avoir été préparé pour cet utilisateur et ne pas être déjà finalisé
+        const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
+        if (paymentIntent.metadata?.userId !== String(userID)) {
+            return res.status(403).json({ message: "Ce paiement n'appartient pas à cet utilisateur." });
+        }
+        if (!OPEN_PAYMENT_STATUSES.includes(paymentIntent.status)) {
+            return res.status(409).json({ message: 'Ce paiement est déjà finalisé.' });
         }
 
-        const user = await userModel.findById(userID);
-        if (!user) {
-            return res.status(404).json({ message: 'User not found' });
+        const checkout = await buildCheckoutFromCart(userID);
+
+        // Si le panier a changé depuis la préparation du paiement, le montant Stripe est mis à jour
+        // et le client doit afficher le nouveau total avant de payer
+        const amountUpdated = paymentIntent.amount !== checkout.totalCents;
+        if (amountUpdated) {
+            await stripe.paymentIntents.update(paymentIntentId, { amount: checkout.totalCents });
         }
 
-        const newOrder = new orderModel({
-            userId: userID,
-            items,
-            subtotal,
-            shippingFee: shippingFee || 5.99,
-            total,
-            paymentIntentId,
-            paymentStatus: 'completed',
-            shippingAddress: shippingAddress || {
-                firstName: user.firstName,
-                lastName: user.lastName,
-                address: user.address,
-                country: user.country
-            }
-        });
+        const orderData = {
+            items: checkout.items,
+            subtotal: checkout.subtotal,
+            shippingFee: checkout.shippingFee,
+            total: checkout.total,
+            shippingAddress: { firstName, lastName, address, city, country, postalCode },
+            status: 'pending',
+            paymentStatus: 'pending'
+        };
 
-        await newOrder.save();
+        // Un nouvel essai sur le même paiement (ex. : carte refusée) réutilise la même commande
+        let order = await orderModel.findOne({ paymentIntentId });
+        const isNewOrder = !order;
 
-        user.orders.push(newOrder._id);
-        
-        user.shoppingCart = [];
-        
-        await user.save();
+        if (isNewOrder) {
+            order = await orderModel.create({ userId: userID, paymentIntentId, ...orderData });
+            await userModel.findByIdAndUpdate(userID, { $addToSet: { orders: order._id } });
+        } else {
+            order.set(orderData);
+            await order.save();
+        }
 
-        res.status(201).json({ 
-            message: 'Order created successfully', 
-            order: newOrder 
+        res.status(isNewOrder ? 201 : 200).json({
+            message: 'Commande enregistrée, en attente de paiement',
+            order,
+            amountUpdated
         });
 
     } catch (error) {
-        console.error('Error creating order:', error);
-        res.status(500).json({ message: error.message });
+        if (error instanceof CheckoutError) {
+            return res.status(error.status).json({ message: error.message });
+        }
+        if (error.type === 'StripeInvalidRequestError' && error.statusCode === 404) {
+            return res.status(400).json({ message: 'Paiement introuvable.' });
+        }
+        console.error('Error creating order:', error.message);
+        res.status(500).json({ message: 'Impossible de créer la commande.' });
     }
 };
 

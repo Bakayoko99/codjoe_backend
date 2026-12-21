@@ -7,11 +7,9 @@ const swaggerSpec = require('./docs/swagger');
 const dotenv = require('dotenv');
 dotenv.config();
 const config = require('./config');
-const orderModel = require('./models/orderModel');
+const webhookRoute = require('./routes/webhookRoute');
 
 const app = express();
-
-const stripe = require('stripe')(config.stripe_st_key);
 
 // Sécurité HTTP — headers de protection (C23)
 app.use(helmet());
@@ -20,48 +18,8 @@ app.use(helmet());
 const logFormat = process.env.NODE_ENV === 'test' ? 'dev' : 'combined';
 app.use(morgan(logFormat));
 
-/**
- * @swagger
- * /api/webhook:
- *   post:
- *     summary: "C29 — Webhook Stripe : traitement des événements de paiement"
- *     tags: [Paiement]
- *     description: |
- *       Reçoit les événements Stripe (payment_intent.succeeded, payment_intent.payment_failed).
- *       La signature est vérifiée avec STRIPE_WEBHOOK_SECRET.
- *       Le body doit être raw (non parsé en JSON).
- *     responses:
- *       200:
- *         description: Événement traité
- *       400:
- *         description: Signature invalide ou événement non traité
- */
-app.post('/api/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
-    const sig = req.headers['stripe-signature'];
-    let event;
-
-    try {
-        event = stripe.webhooks.constructEvent(req.body, sig, process.env.STRIPE_WEBHOOK_SECRET);
-    } catch (err) {
-        return res.status(400).send(`Webhook signature error: ${err.message}`);
-    }
-
-    if (event.type === 'payment_intent.succeeded') {
-        const paymentIntent = event.data.object;
-        await orderModel.findOneAndUpdate(
-            { paymentIntentId: paymentIntent.id },
-            { paymentStatus: 'completed', status: 'processing' }
-        );
-    } else if (event.type === 'payment_intent.payment_failed') {
-        const paymentIntent = event.data.object;
-        await orderModel.findOneAndUpdate(
-            { paymentIntentId: paymentIntent.id },
-            { paymentStatus: 'failed' }
-        );
-    }
-
-    res.json({ received: true });
-});
+// Webhook Stripe (C29) — déclaré avant express.json() : la vérification de signature exige le corps brut
+app.use('/api/webhook', webhookRoute);
 
 app.use(express.json());
 app.use(cors());
@@ -94,19 +52,7 @@ app.get('/api/config', (req, res) => {
     });
 });
 
-app.post('/api/pay', async (req, res) => {
-    try {
-        const paymentIntent = await stripe.paymentIntents.create({
-            amount: 1999,
-            currency: 'eur',
-            payment_method_configuration: config.stripe_pay_method,
-            automatic_payment_methods: { enabled: true }
-        });
-        res.json({ clientSecret: paymentIntent.client_secret });
-    } catch (error) {
-        return res.status(400).send({ error: error.message });
-    }
-});
+// Le paiement est préparé par POST /api/users/:userID/checkout (montant calculé côté serveur)
 
 app.use('/api/auth', authRoute);
 app.use('/api/categories', categoryRoute);

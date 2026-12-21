@@ -109,20 +109,37 @@ sauf les uploads de fichiers (\`multipart/form-data\`).
                         subtotal:     { type: 'number', example: 59.98 }
                     }
                 },
+                // Seuls l'identifiant du paiement et l'adresse sont acceptés : le serveur recalcule le reste
                 CreateOrderInput: {
                     type: 'object',
-                    required: ['items', 'subtotal', 'total'],
+                    required: ['paymentIntentId', 'shippingAddress'],
                     properties: {
-                        items:          { type: 'array', items: { '$ref': '#/components/schemas/OrderItem' } },
-                        subtotal:       { type: 'number', example: 59.98 },
-                        shippingFee:    { type: 'number', example: 5.99 },
-                        total:          { type: 'number', example: 65.97 },
-                        paymentIntentId:{ type: 'string', example: 'pi_3NxXxXXxXxX' },
+                        paymentIntentId:{ type: 'string', example: 'pi_3NxXxXXxXxX', description: 'Identifiant renvoyé par POST /api/users/{userID}/checkout' },
                         shippingAddress:{ '$ref': '#/components/schemas/ShippingAddress' }
+                    }
+                },
+                CreateOrderResponse: {
+                    type: 'object',
+                    properties: {
+                        message:       { type: 'string', example: 'Commande enregistrée, en attente de paiement' },
+                        order:         { '$ref': '#/components/schemas/Order' },
+                        amountUpdated: { type: 'boolean', example: false, description: 'true si le panier a changé : afficher le nouveau total avant de payer' }
+                    }
+                },
+                CheckoutSession: {
+                    type: 'object',
+                    properties: {
+                        clientSecret:    { type: 'string', description: 'Secret du PaymentIntent, à transmettre à Stripe.js' },
+                        paymentIntentId: { type: 'string', example: 'pi_3NxXxXXxXxX' },
+                        items:           { type: 'array', items: { '$ref': '#/components/schemas/OrderItem' } },
+                        subtotal:        { type: 'number', example: 59.98 },
+                        shippingFee:     { type: 'number', example: 5.99 },
+                        total:           { type: 'number', example: 65.97 }
                     }
                 },
                 ShippingAddress: {
                     type: 'object',
+                    required: ['firstName', 'lastName', 'address', 'country'],
                     properties: {
                         firstName:  { type: 'string', example: 'Jean' },
                         lastName:   { type: 'string', example: 'Dupont' },
